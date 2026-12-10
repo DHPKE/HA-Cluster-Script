@@ -20,7 +20,7 @@ cd HA-Cluster-Script
 
 It asks each node's root password once, backs up every node's configuration to `/root/`,
 detaches nodes from an old or broken cluster, removes unused Ceph configuration, creates the
-cluster and joins the others. Nodes with VMs or Ceph data are refused. VM entries left over
+cluster, joins the others and updates all nodes (`--no-update` skips that). Nodes with VMs or Ceph data are refused. VM entries left over
 from dead nodes are deleted. Re-running it skips nodes that are already members.
 
 VMs stay on each node's local disk and do **not** fail over, so set up backups to storage

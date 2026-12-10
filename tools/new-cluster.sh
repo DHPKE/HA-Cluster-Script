@@ -14,11 +14,13 @@
 #    --name NAME   cluster name (required)
 #    --fresh       rebuild even if the first node already has a cluster NAME
 #    --dry-run     only show what would happen
+#    --no-update   don't update the nodes afterwards
 #    -y, --yes     don't ask for confirmation
 #
 #  For each node it: backs up the configuration, detaches it from its old
 #  cluster, removes unused Ceph configuration, then creates the cluster on the
-#  first node and joins the others. Safe to re-run: finished nodes are skipped.
+#  first node, joins the others, and finally updates all nodes to the latest
+#  packages. Safe to re-run: finished nodes are skipped.
 #
 #  It refuses to touch a node that has VMs/containers, Ceph OSDs, or storage
 #  that depends on Ceph. VM entries left over from dead nodes ARE deleted
@@ -27,7 +29,8 @@
 set -Eeuo pipefail
 trap 'printf "\e[31m✘ Failed at line %s: %s\e[0m\n" "$LINENO" "$BASH_COMMAND" >&2' ERR
 
-NAME="" FRESH=0 DRY=0 YES=0
+NAME="" FRESH=0 DRY=0 YES=0 UPDATE=1
+TOOLS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 IPS=()
 
 ok()      { printf '  \e[32m✔\e[0m %s\n' "$*"; }
@@ -35,7 +38,7 @@ warn()    { printf '  \e[33m!\e[0m %s\n' "$*"; }
 info()    { printf '  • %s\n' "$*"; }
 die()     { printf '\e[31m✘ %s\e[0m\n' "$*" >&2; exit 1; }
 section() { printf '\n\e[1m━━ %s ━━\e[0m\n' "$*"; }
-usage()   { sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; }
+usage()   { sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'; }
 
 SSH_OPTS=(-o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new)
 
@@ -129,6 +132,12 @@ declare -A HOST PVE CLUSTER MEMBERS KEY ACTION
 
 fact() { sed -n "s/^$2=//p" <<<"$1"; }
 
+# update_nodes [-y] — apt full-upgrade on every node, one at a time
+update_nodes() {
+  (( UPDATE )) || return 0
+  bash "$TOOLS_DIR/post-setup.sh" update "$@"
+}
+
 wait_quorate() {   # wait_quorate EXPECTED_NODES
   local i status
   for i in $(seq 1 30); do
@@ -145,6 +154,7 @@ main() {
       --name)    NAME="${2:?}"; shift 2 ;;
       --fresh)   FRESH=1; shift ;;
       --dry-run) DRY=1; shift ;;
+      --no-update) UPDATE=0; shift ;;
       -y|--yes)  YES=1; shift ;;
       -h|--help) usage; exit 0 ;;
       -*)        usage; die "Unknown option: $1" ;;
@@ -227,7 +237,13 @@ main() {
     warn "These VM/container entries of other nodes will be deleted from reset nodes:"
     sed 's/^/      /' <<<"$orphans"
   fi
-  if (( ! todo )); then ok "Nothing to do"; pvecm status; return 0; fi
+  (( ! UPDATE )) || echo "  afterwards: update all nodes, one at a time"
+  if (( ! todo )); then
+    ok "Cluster is already set up"
+    if (( DRY )); then return 0; fi
+    if (( YES )); then update_nodes -y; else update_nodes; fi
+    return 0
+  fi
   if (( DRY )); then ok "Dry run — nothing changed"; return 0; fi
   if (( ! YES )); then
     local reply
@@ -280,10 +296,9 @@ main() {
   pvecm status
   ok "Cluster '$NAME' is ready: https://$first:8006"
   ok "Ceph skipped, no HA resources: VMs live on each node's local storage and do not fail over"
-  local versions
-  versions="$(for ip in "${IPS[@]}"; do echo "${PVE[$ip]}"; done | sort -u | wc -l)"
-  (( versions == 1 )) || warn "Nodes run different PVE versions — update them: apt update && apt full-upgrade"
-  warn "Next: ./install.sh post-setup status   (updates, backups, VMs, SSH access)"
+  # already confirmed with the plan above
+  update_nodes -y
+  warn "Next: ./install.sh post-setup status   (backups, VMs, SSH access)"
 }
 
 main "$@"

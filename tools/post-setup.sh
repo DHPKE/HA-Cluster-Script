@@ -101,8 +101,8 @@ if ! pvesubscription get 2>/dev/null | grep -qiE "^status: *active"; then
       >/etc/apt/sources.list.d/proxmox.sources
   fi
 fi
-apt-get update -q
-apt-get -y -q -o Dpkg::Options::=--force-confold full-upgrade
+apt-get update -q </dev/null
+apt-get -y -q -o Dpkg::Options::=--force-confold full-upgrade </dev/null
 echo "now: $(pveversion | cut -d/ -f2)"
 newest=$(ls /boot/vmlinuz-* | sed "s#/boot/vmlinuz-##" | sort -V | tail -n1)
 [ "$newest" = "$(uname -r)" ] || echo "REBOOT NEEDED (running $(uname -r), installed $newest)"
