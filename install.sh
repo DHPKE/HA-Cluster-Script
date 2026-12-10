@@ -17,6 +17,11 @@ set -Eeuo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export ROOT_DIR
 
+# Stand-alone commands: run on a Proxmox node, need no config file.
+case "${1:-}" in
+  new-cluster|replace-node|post-setup) tool="$1"; shift; exec bash "$ROOT_DIR/tools/$tool.sh" "$@" ;;
+esac
+
 # Stages, in order. Starting point: freshly installed, unconfigured PVE nodes.
 # "wizard" asks the questions; "iso" is optional (unattended bare-metal install).
 STAGES=(bootstrap preflight network identity prepare cluster ceph ha sdn templates ops)
@@ -25,6 +30,10 @@ ALL_STAGES=(deps wizard iso "${STAGES[@]}")
 usage() {
   cat <<EOF
 Usage: $0 [options]
+       $0 new-cluster --name NAME IP IP...   cluster without Ceph/HA (run on first node)
+       $0 replace-node STEP [options]        replace a dead cluster node (run on new node)
+       $0 post-setup COMMAND                 status, update, backup, restore-vms, ssh-keys
+       (add --help to these commands for details)
 
   --stage NAME     run only this stage (${ALL_STAGES[*]})
                    "deps" installs missing tools on this admin machine

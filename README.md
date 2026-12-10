@@ -6,6 +6,50 @@ ready-to-clone templates → monitoring. One config file, resumable stages, dry-
 > Status: **v0.4.1.** Core logic in place; spots marked `VERIFY:` must be tested on a lab
 > cluster before production. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
+## Simple cluster, without Ceph and HA
+
+For nodes with only an OS disk. Proxmox VE must already be installed with its final hostname
+and IP. Run as root **on the first node**:
+
+```bash
+git clone https://github.com/DHPKE/HA-Cluster-Script
+cd HA-Cluster-Script
+./install.sh new-cluster --name mycluster --dry-run 192.168.1.101 192.168.1.102 192.168.1.103
+./install.sh new-cluster --name mycluster           192.168.1.101 192.168.1.102 192.168.1.103
+```
+
+It asks each node's root password once, backs up every node's configuration to `/root/`,
+detaches nodes from an old or broken cluster, removes unused Ceph configuration, creates the
+cluster and joins the others. Nodes with VMs or Ceph data are refused. VM entries left over
+from dead nodes are deleted. Re-running it skips nodes that are already members.
+
+VMs stay on each node's local disk and do **not** fail over, so set up backups to storage
+outside the cluster.
+
+## After the cluster is built
+
+Run on any cluster node. Every command accepts `--dry-run`.
+
+```bash
+./install.sh post-setup status                          # what is still open
+./install.sh post-setup update                          # update all nodes, one at a time
+./install.sh post-setup backup --nfs 192.168.1.10:/backup   # nightly backup to a NAS
+./install.sh post-setup restore-vms                     # recreate VMs from /root/old-vm-configs
+./install.sh post-setup ssh-keys                        # who has root access; --remove <comment>
+```
+
+`restore-vms` restores VM settings with **empty** disks, not their data.
+
+## Replace a dead node
+
+To keep an existing cluster and swap in a freshly installed machine, run on the new machine:
+
+```bash
+./install.sh replace-node check --peer <surviving-node-ip> --old-ip <dead-node-ip>
+```
+
+then `prepare`, `remove-old`, `join` in place of `check`. Add `--skip-ceph` if you don't use Ceph.
+
 ## Starting point
 
 N machines with a **fresh Proxmox VE 9.x install** and nothing else configured — whatever

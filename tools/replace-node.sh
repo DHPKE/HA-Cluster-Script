@@ -15,14 +15,17 @@
 #    --old-ip IP      management IP of the dead node
 #    --old-name NAME  dead node's name (if it can't be worked out from the IP)
 #    --osd-disk DEV   empty disk to turn into a Ceph OSD (step "ceph")
+#    --skip-ceph      leave Ceph completely alone (use it with every step)
 #
 #  The old machine must be powered off and must never come back on this network
 #  with its old installation.
 # =============================================================================
-set -euo pipefail
+set -Eeuo pipefail
+# never exit silently
+trap 'printf "\e[31m✘ Failed at line %s: %s\e[0m\n" "$LINENO" "$BASH_COMMAND" >&2' ERR
 
 STATE=/root/replace-node.state
-PEER="" OLD_IP="" OLD_NAME="" OSD_DISK="" CMD=""
+PEER="" OLD_IP="" OLD_NAME="" OSD_DISK="" CMD="" SKIP_CEPH=0
 FAILS=0
 
 ok()      { printf '  \e[32m✔\e[0m %s\n' "$*"; }
@@ -31,7 +34,7 @@ bad()     { printf '  \e[31m✘\e[0m %s\n' "$*"; FAILS=$((FAILS + 1)); }
 die()     { printf '\e[31m✘ %s\e[0m\n' "$*" >&2; exit 1; }
 section() { printf '\n\e[1m━━ %s ━━\e[0m\n' "$*"; }
 
-usage() { sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; }
 
 # confirm_word WORD PROMPT — the user must type WORD exactly
 confirm_word() {
@@ -96,9 +99,11 @@ gather() {
   CLUSTER_NAME="$(awk '$1=="cluster_name:"{print $2}' <<<"$conf")"
   ONLINE="$(peer pvecm nodes | awk '$1 ~ /^[0-9]+$/ && $NF!="Qdevice" {print ($NF=="(local)" ? $(NF-1) : $NF)}')"
   PEER_PVE="$(peer pveversion | cut -d/ -f2)"
-  if peer 'test -f /etc/pve/ceph.conf'; then
+  if (( ! SKIP_CEPH )) && peer 'test -f /etc/pve/ceph.conf'; then
     CEPH=yes
     CEPH_RELEASE="$(peer ceph --version | awk '{print $(NF-1)}')"
+    peer 'timeout 20 ceph mon dump >/dev/null 2>&1' \
+      || die "Ceph is configured but does not respond on $PEER. If you don't use Ceph, add --skip-ceph"
   fi
   if peer "grep -rhs no-subscription /etc/apt/sources.list /etc/apt/sources.list.d/ | grep -qv '^#'"; then
     REPO=no-subscription
@@ -161,10 +166,16 @@ check_cluster() {
   local g; g="$(old_guests)"
   if [[ -n "$g" ]]; then
     bad "Guest configs are still assigned to '$OLD_NAME':"
-    sed 's/^/        /' <<<"$g"
+    local f
+    for f in $g; do
+      echo "        $f"
+      peer "grep -E '^(scsi|virtio|sata|ide|efidisk|mp)[0-9]+:|^rootfs:|^(name|hostname):' $f | grep -v media=cdrom" | sed 's/^/            /' || true
+    done
+    echo "      Disks on 'local' or 'local-lvm' exist only on the old machine's drive: recover them"
+    echo "      from that drive or a backup BEFORE removing the node."
     echo "      If a guest's disks are on shared storage (Ceph/NFS), move its config to a live node, e.g."
     echo "        ssh root@$PEER mv /etc/pve/nodes/$OLD_NAME/qemu-server/<id>.conf /etc/pve/qemu-server/"
-    echo "      (containers: .../lxc/<id>.conf /etc/pve/lxc/). Guests on the old local disks need a backup restore."
+    echo "      (containers: .../lxc/<id>.conf /etc/pve/lxc/)."
   else
     ok "No guests left on '$OLD_NAME'"
   fi
@@ -299,7 +310,8 @@ cmd_prepare() {
   ok "Packages up to date, chrony running"
 
   if [[ "$CEPH" == yes ]]; then
-    yes | pveceph install --repository "$REPO" --version "$CEPH_RELEASE" || die "Ceph installation failed"
+    # not "yes | ...": under pipefail the SIGPIPE from yes reads as a failure
+    pveceph install --repository "$REPO" --version "$CEPH_RELEASE" < <(yes) || die "Ceph installation failed"
     ok "Ceph $CEPH_RELEASE installed"
   fi
 
@@ -453,7 +465,8 @@ cmd_ceph() {
     return 0
   fi
   local real; real="$(readlink -f "$OSD_DISK")"
-  empty_disks | grep -qxF "$real" || die "$OSD_DISK is not an empty disk — refusing to touch it"
+  local empty; empty="$(empty_disks)"
+  grep -qxF "$real" <<<"$empty" || die "$OSD_DISK is not an empty disk — refusing to touch it"
   lsblk -o NAME,SIZE,MODEL,SERIAL "$real"
   confirm_word "$real" "This disk becomes a Ceph OSD."
   pveceph osd create "$real"
@@ -469,6 +482,7 @@ main() {
       --old-ip)   OLD_IP="${2:?}"; shift 2 ;;
       --old-name) OLD_NAME="${2:?}"; shift 2 ;;
       --osd-disk) OSD_DISK="${2:?}"; shift 2 ;;
+      --skip-ceph) SKIP_CEPH=1; shift ;;
       -h|--help)  usage; exit 0 ;;
       *) usage; die "Unknown argument: $1" ;;
     esac
